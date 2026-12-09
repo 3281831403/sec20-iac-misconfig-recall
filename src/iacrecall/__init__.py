@@ -5,23 +5,36 @@ from __future__ import annotations
 import struct
 
 _MAGIC = b"S20I"
-_MIN_KEEP = 6
+# Payload budget is 90 bytes: 4 magic + 2 count + 2 per code -> 42 codes max.
+_MAX_KEEP = 42
 
 
 def fit(samples):
     if not samples:
         raise ValueError("samples are required")
-    support = {}
+    pos = {}
+    neg = {}
     for item in samples:
-        for raw in item["findings"]:
-            code = int(raw)
-            support[code] = support.get(code, 0) + 1
-    span = max(support) + 1 if support else 0
-    limit = span // 8
-    if limit < _MIN_KEEP:
-        limit = _MIN_KEEP
-    ranked = sorted(support, key=lambda code: (-support[code], code))
-    return {"keep": sorted(ranked[:limit])}
+        feats = {int(raw) for raw in item["findings"]}
+        target = pos if int(item.get("y", 0)) == 1 else neg
+        for code in feats:
+            target[code] = target.get(code, 0) + 1
+    # Keep codes that fire on positive samples but stay quiet on negative
+    # ones; raw support alone promotes codes that flood every negative.
+    codes = set(pos) | set(neg)
+    ranked = sorted(
+        codes,
+        key=lambda code: (
+            -(pos.get(code, 0) - neg.get(code, 0)),
+            -pos.get(code, 0),
+            code,
+        ),
+    )
+    keep = [
+        code for code in ranked
+        if pos.get(code, 0) > 0 and pos.get(code, 0) > neg.get(code, 0)
+    ]
+    return {"keep": sorted(keep[:_MAX_KEEP])}
 
 
 def score(model, queries):
